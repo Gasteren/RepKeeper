@@ -135,7 +135,8 @@ function Detection:OnPlayerLeftGroup(key, info)
 end
 
 function Detection:OnSystemMessage(msg)
-    if not msg then return end
+    -- In a chat lockdown (boss fights and the like) the game keeps the text from addons (a secret value).
+    if not msg or (issecretvalue and issecretvalue(msg)) then return end
     -- Localized; we match by the global string pattern
     -- ERR_VOTE_KICK_PLAYER_S, etc. are the canonical strings.
     -- We use ERR_VOTE_FAILED, ERR_RAID_REMOVED_FROM_GROUP, etc.

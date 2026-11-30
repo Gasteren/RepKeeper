@@ -107,9 +107,10 @@ function PlayerUtils:KeyFromUnit(unit)
     return key, name, realm
 end
 
--- Resolve from a chat sender string, which can be "Name" or "Name-Realm"
+-- Resolve from a chat sender string, which can be "Name" or "Name-Realm". Nil for a sender the game keeps from addons
+-- (a secret value, like who whispered during a chat lockdown): comparing or reading one is an error.
 function PlayerUtils:KeyFromSender(sender)
-    if not sender or sender == "" then return nil end
+    if not sender or (issecretvalue and issecretvalue(sender)) or sender == "" then return nil end
     if not sender:find("-") then
         local realm = GetNormalizedRealmName and GetNormalizedRealmName() or GetRealmName()
         if not realm then return nil end
