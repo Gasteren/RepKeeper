@@ -33,9 +33,7 @@ function Detection:Initialize()
     self:PruneSpamTracking()
 
     if ns.db.global.settings.detectVoteKicks then
-        -- Vote kick result is hard to observe directly; we infer from
-        -- the localized system message in CHAT_MSG_SYSTEM (ERR_VOTE_KICK_PLAYER_S)
-        Addon:RegisterEvent("CHAT_MSG_SYSTEM", function(_, msg) self:OnSystemMessage(msg) end)
+        Addon:RegisterEvent("LFG_BOOT_PROPOSAL_UPDATE", function() self:OnBootProposal() end)
     end
 
     if ns.db.global.settings.detectLeavers then
@@ -134,25 +132,80 @@ function Detection:OnPlayerLeftGroup(key, info)
     self:OfferQuickAdd(rec, "left")
 end
 
-function Detection:OnSystemMessage(msg)
-    -- In a chat lockdown (boss fights and the like) the game keeps the text from addons (a secret value).
-    if not msg or (issecretvalue and issecretvalue(msg)) then return end
-    -- Localized; we match by the global string pattern
-    -- ERR_VOTE_KICK_PLAYER_S, etc. are the canonical strings.
-    -- We use ERR_VOTE_FAILED, ERR_RAID_REMOVED_FROM_GROUP, etc.
-    -- For simplicity we look for a name match in the message.
-    if ERR_VOTE_KICK_PLAYER_S then
-        local pattern = ERR_VOTE_KICK_PLAYER_S:gsub("%%s", "(.+)")
-        local victim = msg:match("^" .. pattern .. "$")
-        if victim then
-            -- ERR_VOTE_KICK_PLAYER_S typically reads "<name> has left the instance group."
-            local key = ns.Database:NormalizeKey(victim)
-            local rec = key and ns.db.global.players[key]
-            if rec then
-                ns.Timeline:Append(rec, "detection", ns.L["Vote-kicked from group"],
-                    { detection = C.DETECTION.VOTE_KICKED })
+-- ==========================================================================
+-- Vote kicks. Inside an instance the game keeps chat from addons (secret values), its "The vote to kick X has passed."
+-- too. So the vote says who it is about, and the group how it ended: gone from the group right after it = kicked.
+-- ==========================================================================
+
+local KICK_CHECK_DELAY = 3 -- seconds after a vote: a player it kicked has left the group by then
+local voteKeys -- the keys the player of the vote in progress can have in the database
+
+-- The keys a player's name from the game can have in the database. On WoW Forever "First Last" (or "First Last-Realm")
+-- first as a player met in a group is saved (name First, realm Last), then as one from chat; Name-Realm elsewhere.
+local function keysOf(name)
+    local keys = {}
+    for _, text in ipairs({ ns.PlayerUtils:TypedName(name), name }) do
+        local key = ns.Database:NormalizeKey(text)
+        if key and key ~= keys[1] then keys[#keys + 1] = key end
+    end
+    return keys
+end
+
+local function has(keys, key)
+    for _, k in ipairs(keys) do
+        if k == key then return true end
+    end
+    return false
+end
+
+-- Is the player in the group? Nil when a name in the group can't be read: kept from addons, or not sent yet.
+local function inGroup(keys)
+    local prefix = IsInRaid() and "raid" or "party"
+    for i = 1, GetNumGroupMembers() or 0 do
+        local unit = prefix .. i
+        if UnitExists(unit) and UnitIsPlayer(unit) then
+            local name = UnitName(unit)
+            if not name or (issecretvalue and issecretvalue(name)) or name == "" or name == UNKNOWNOBJECT then
+                return nil
             end
-            -- Don't pop a quick-add for kicks — the user just voted, they know
+            local key = ns.PlayerUtils:KeyFromUnit(unit)
+            if not key then return nil end
+            if has(keys, key) then return true end
+        end
+    end
+    return false
+end
+
+function Detection:OnBootProposal()
+    local inProgress, _, _, target = GetLFGBootProposal()
+    if inProgress then
+        if not (issecretvalue and issecretvalue(target)) and type(target) == "string" and target ~= "" then
+            local keys = keysOf(target)
+            local me = ns.PlayerUtils:KeyFromUnit("player")
+            voteKeys = not (me and has(keys, me)) and keys or nil
+        end
+        return
+    end
+    local keys = voteKeys
+    voteKeys = nil
+    -- The game ends the vote, then takes the player it kicked out of the group. One who left during the vote is gone
+    -- already, and isn't noted as kicked.
+    if not keys or inGroup(keys) ~= true then return end
+    C_Timer.After(KICK_CHECK_DELAY, function()
+        if IsInGroup() and inGroup(keys) == false then
+            self:OnVoteKicked(keys)
+        end
+    end)
+end
+
+-- No quick-add pop-up for a kick: the group voted, you know.
+function Detection:OnVoteKicked(keys)
+    for _, key in ipairs(keys) do
+        local rec = ns.db.global.players[key]
+        if rec then
+            ns.Timeline:Append(rec, "detection", ns.L["Vote-kicked from group"],
+                { detection = C.DETECTION.VOTE_KICKED })
+            return
         end
     end
 end

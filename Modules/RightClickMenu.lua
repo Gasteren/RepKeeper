@@ -53,8 +53,36 @@ end
 -- Modern Menu API (Midnight)
 -- ==========================================================================
 
+local function isSecret(value)
+    return issecretvalue ~= nil and issecretvalue(value)
+end
+
+-- True when the game keeps the name of the player a menu is for from addons (a secret value): an enemy player's in a
+-- PvP match (UnitNameUnmodified, which the menu's title shows, even when UnitName gives it), or a name in chat during a
+-- lockdown. The title's size is a secret then too, and with an entry of ours in the menu the game lays it out as
+-- addon code, which can't do sums with a secret size (an error in Blizzard_SharedXMLBase's GetUnscaledFrameRect).
+local function nameIsSecret(contextData)
+    if isSecret(contextData.name) or isSecret(contextData.server) or isSecret(contextData.surname) then
+        return true
+    end
+    local unit = contextData.unit
+    if unit and UnitExists(unit) then
+        local name, realm = UnitName(unit)
+        if isSecret(name) or isSecret(realm) then
+            return true
+        end
+        if UnitNameUnmodified then
+            name, realm = UnitNameUnmodified(unit)
+            if isSecret(name) or isSecret(realm) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
 function RightClickMenu:GetTargetFromContext(contextData)
-    if not contextData then return nil, nil end
+    if not contextData or nameIsSecret(contextData) then return nil, nil end
     -- contextData typically has .name, .server, .unit, .accountInfo
     local name = contextData.name
     local server = contextData.server

@@ -64,20 +64,89 @@ function UI.Confirm(title, text, acceptText, onAccept)
 end
 
 ---------------------------------------------------------------------------
--- Player actions shared by the pages and pop-ups
+-- Whisper: a box of RepKeeper's own. Opening the game's chat box from an addon (ChatFrameUtil.SendTell) taints it
+-- until a /reload, and the game then blocks commands typed in it later that need the Blizzard UI (/ginvite, /target).
 ---------------------------------------------------------------------------
+local whisper
+
+-- In instances (dungeons, raids, delves, battlegrounds, arenas) the game doesn't let addons send chat.
+local function chatLocked()
+    return C_ChatInfo and C_ChatInfo.InChatMessagingLockdown and C_ChatInfo.InChatMessagingLockdown() == true
+end
+
+local function whisperHint()
+    if chatLocked() then
+        setStatus(whisper.status, L["The game doesn't let addons send chat in dungeons, raids, delves and PvP matches. Whisper them from the chat box instead."], false)
+    else
+        setStatus(whisper.status, L["Press Enter to send. Their answer shows in your chat."])
+    end
+end
+
+local function buildWhisper()
+    whisper = dialog("RepKeeperWhisper", "", 400, 164)
+    whisper.box = W.EditBox(whisper, 340, {
+        maxLetters = 255,
+        placeholder = L["Your message"],
+        onEnter = function()
+            whisper:Send()
+            return true
+        end,
+        onEscape = function()
+            whisper:Hide()
+        end,
+    })
+    whisper.box:SetPoint("TOPLEFT", 30, -42)
+    whisper.status = W.Text(whisper, "", 352, "GameFontHighlightSmall")
+    whisper.status:SetPoint("TOPLEFT", 24, -72)
+
+    whisper.send = W.Button(whisper, L["Send"], 130, function()
+        whisper:Send()
+    end)
+    whisper.send:SetPoint("BOTTOMRIGHT", whisper, "BOTTOM", -4, 20)
+    local cancel = W.Button(whisper, L["Cancel"], 130, function()
+        whisper:Hide()
+    end)
+    cancel:SetPoint("BOTTOMLEFT", whisper, "BOTTOM", 4, 20)
+
+    function whisper:Send()
+        local text = U.Trim(self.box:GetText())
+        if text == "" then
+            setStatus(self.status, L["Type your message first."], false)
+            self.box:SetFocus()
+            return
+        end
+        if chatLocked() then
+            whisperHint()
+            return
+        end
+        local send = C_ChatInfo and C_ChatInfo.SendChatMessage or SendChatMessage
+        send(text, "WHISPER", nil, self.target)
+        self:Hide()
+    end
+end
+
+-- Opens the whisper box for a player. The game shows the whisper in chat when it goes out, like one typed there.
 function UI.Whisper(rec)
     local target = rec and ns.PlayerUtils:WhisperTarget(rec)
     if not target then
         return
     end
-    if ChatFrameUtil and ChatFrameUtil.SendTell then
-        ChatFrameUtil.SendTell(target)
-    elseif ChatFrame_SendTell then
-        ChatFrame_SendTell(target)
+    if not whisper then
+        buildWhisper()
     end
+    whisper.target = target
+    whisper.header:SetTitle(format(L["Whisper %s"], UI.Name(rec)))
+    whisper.box:SetText("")
+    whisperHint()
+    whisper:Show()
+    whisper:Raise()
+    whisper.box:SetFocus()
+    return whisper
 end
 
+---------------------------------------------------------------------------
+-- Player actions shared by the pages and pop-ups
+---------------------------------------------------------------------------
 function UI.ConfirmRemove(rec, after)
     if not rec then
         return
