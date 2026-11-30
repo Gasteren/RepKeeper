@@ -499,7 +499,8 @@ T("right-click a player in the list: their rating, whisper, remove", function()
 	MOCK.Advance(0.1)
 	Click(FindRow(p.list, P.velia.name), "RightButton")
 	MenuClick("Whisper")
-	Eq(MOCK.whispers[1], P.velia.name, "a whisper to them (First Last on Forever)")
+	Ok(RepKeeperWhisper:IsShown(), "the whisper box")
+	RepKeeperWhisper:Hide()
 	Click(FindRow(p.list, P.velia.name), "RightButton")
 	Click(p.details)
 	Ok(not NS.W.Menu:IsShown(), "a click elsewhere closes the menu")
@@ -510,6 +511,41 @@ T("right-click a player in the list: their rating, whisper, remove", function()
 	Click(FindRow(p.list, P.velia.name), "RightButton")
 	MenuClick("Remove...")
 	Ok(RepKeeperConfirm:IsShown(), "remove asks first")
+end)
+
+T("whisper: RepKeeper's own box sends it; in an instance it says to use the chat box", function()
+	local ns = Start()
+	local p = Open(ns, "players")
+	Click(FindRow(p.list, P.velia.name))
+	Press("Whisper", p.details)
+	local w = RepKeeperWhisper
+	Ok(w:IsShown(), "a box of RepKeeper's own: opening the game's chat box from an addon taints it")
+	Eq(Text(w.header.text), "Whisper " .. P.velia.name)
+	Ok(w.box:HasFocus(), "ready to write")
+	Has(Text(w.status), "Press Enter to send.")
+	Press("Send", w)
+	Has(Text(w.status), "Type your message first.")
+	MOCK.Type(w.box, "Thanks for the run!")
+	MOCK.chatLockdown = true
+	MOCK.PressEnter(w.box)
+	Has(Text(w.status), "Whisper them from the chat box instead.")
+	Ok(w:IsShown(), "in an instance it stays open")
+	Eq(#MOCK.sentChat, 0, "and sends nothing: the game doesn't let addons send chat there")
+	MOCK.chatLockdown = false
+	MOCK.PressEnter(w.box)
+	Ok(not w:IsShown(), "Enter sends it")
+	Eq(#MOCK.sentChat, 1)
+	local sent = MOCK.sentChat[1]
+	Eq(sent.chatType, "WHISPER")
+	Eq(sent.target, P.velia.name, "to them (First Last on Forever)")
+	Eq(sent.text, "Thanks for the run!")
+
+	Press("Whisper", p.details)
+	Eq(w.box:GetText(), "", "a new message each time")
+	MOCK.Type(w.box, "never mind")
+	MOCK.PressEscapeIn(w.box)
+	Ok(not w:IsShown(), "Esc closes it")
+	Eq(#MOCK.sentChat, 1, "without sending")
 end)
 
 -- Groups -------------------------------------------------------------------------------------------------------------------
@@ -778,6 +814,63 @@ T("whispers and system messages the game keeps secret (a chat lockdown) are left
 	Eq(count(), before, "nobody added")
 end)
 
+T("a vote kick goes in the history of the player it kicked, also in a dungeon where chat is secret", function()
+	local ns = Start()
+	local grim = MOCK.Person("Grimtusk", FOREVER and "Ironhand" or "Ragnaros", "WARRIOR")
+	local velia = MOCK.Person("Velia", FOREVER and "Dawnsong" or "Kazzak", "PALADIN")
+	local luna = MOCK.Person("Lunashade", FOREVER and "Starwhisper" or "Silvermoon", "PRIEST")
+	MOCK.instance = { name = "The Deadmines", type = "party" }
+	MOCK.chatLockdown = true
+	MOCK.SetGroup({ grim, velia, luna }, false, "instance")
+	local function kicks(p)
+		local n = 0
+		for _, e in ipairs(Players(ns)[p.key].timeline or {}) do
+			if e.text == "Vote-kicked from group" then
+				n = n + 1
+			end
+		end
+		return n
+	end
+	-- While a vote runs the game says who it is about (First Last on Forever).
+	MOCK.boot = { inProgress = true, target = FOREVER and "Grimtusk Ironhand" or "Grimtusk-Ragnaros" }
+	MOCK.Fire("LFG_BOOT_PROPOSAL_UPDATE")
+	MOCK.boot = { inProgress = false }
+	MOCK.Fire("LFG_BOOT_PROPOSAL_UPDATE")
+	-- "The vote to kick Grimtusk has passed.": a secret in the dungeon.
+	MOCK.Fire("CHAT_MSG_SYSTEM", MOCK.Secret())
+	MOCK.SetGroup({ velia, luna }, false, "instance")
+	MOCK.Advance(5)
+	Eq(kicks(P.grim), 1, "the vote passed: Grimtusk is gone from the group")
+	Ok(not Visible(RepKeeperQuickAdd), "no pop-up: you were there")
+
+	MOCK.boot = { inProgress = true, target = FOREVER and "Velia Dawnsong" or "Velia-Kazzak" }
+	MOCK.Fire("LFG_BOOT_PROPOSAL_UPDATE")
+	MOCK.boot = nil
+	MOCK.Fire("LFG_BOOT_PROPOSAL_UPDATE")
+	MOCK.Advance(5)
+	Eq(kicks(P.velia), 0, "a vote that failed: Velia is still in the group")
+
+	MOCK.boot = { inProgress = true, target = FOREVER and "Velia Dawnsong" or "Velia-Kazzak" }
+	MOCK.Fire("LFG_BOOT_PROPOSAL_UPDATE")
+	MOCK.SetGroup({ luna }, false, "instance")
+	MOCK.boot = nil
+	MOCK.Fire("LFG_BOOT_PROPOSAL_UPDATE")
+	MOCK.Advance(5)
+	Eq(kicks(P.velia), 0, "Velia left by herself while the vote ran: not a kick")
+
+	-- A vote that failed, and when RepKeeper looks again the game keeps Lunashade's name from addons: no telling whether
+	-- she left.
+	MOCK.SetGroup({ velia, luna }, false, "instance")
+	MOCK.boot = { inProgress = true, target = FOREVER and "Lunashade Starwhisper" or "Lunashade-Silvermoon" }
+	MOCK.Fire("LFG_BOOT_PROPOSAL_UPDATE")
+	MOCK.boot = nil
+	MOCK.Fire("LFG_BOOT_PROPOSAL_UPDATE")
+	local hidden = MOCK.Person("Lunashade", FOREVER and "Starwhisper" or "Silvermoon", "PRIEST", { secret = "name" })
+	MOCK.SetGroup({ velia, hidden }, false, "instance")
+	MOCK.Advance(5)
+	Eq(kicks(P.luna), 0, "nothing on a guess")
+end)
+
 T("the warning when a blacklisted player is in your group", function()
 	local ns = Start()
 	MOCK.SetGroup({
@@ -854,6 +947,20 @@ T("right-click a player in the game: rate them, open them, write a note", functi
 	MOCK.units.target = MOCK.units.player
 	root = MOCK.UnitMenu("MENU_UNIT_PLAYER", { unit = "target", name = "Frost" })
 	Eq(MOCK.MenuEntry(root, "RepKeeper"), nil, "nothing on yourself")
+end)
+
+T("right-click a player whose name the game keeps secret: RepKeeper stays out of the menu", function()
+	Start()
+	-- An enemy player in a PvP match: the menu's title (UnitNameUnmodified) is a secret, while UnitName gives the name.
+	-- With an entry of ours the game would lay the menu out as addon code, which errors on the title's secret size.
+	MOCK.units.target = MOCK.Person("Grimtusk", FOREVER and "Ironhand" or "Ragnaros", "WARRIOR", { secret = "unmodified" })
+	local root = MOCK.UnitMenu("MENU_UNIT_ENEMY_PLAYER", { unit = "target", name = MOCK.Secret() })
+	Eq(#root.entries, 0, "nothing added to a PvP enemy's menu")
+	MOCK.units.target = MOCK.Person("Velia", FOREVER and "Dawnsong" or "Kazzak", "PALADIN", { secret = "name" })
+	root = MOCK.UnitMenu("MENU_UNIT_PLAYER", { unit = "target", name = MOCK.Secret() })
+	Eq(#root.entries, 0, "nor when UnitName is a secret too")
+	root = MOCK.UnitMenu("MENU_UNIT_CHAT_ROSTER", { name = MOCK.Secret() })
+	Eq(#root.entries, 0, "nor to a name in chat during a lockdown")
 end)
 
 T("the minimap button and the page in the game's settings", function()
@@ -1354,6 +1461,11 @@ T("every page fits its window, every label fits its button, in every look", func
 		function()
 			ns.UI.ShowGroupWarning({ Players(ns)[P.grim.key], Players(ns)[P.brakk.key] })
 			return RepKeeperWarning
+		end,
+		function() return ns.UI.Whisper(Players(ns)[P.grim.key]) end,
+		function()
+			MOCK.chatLockdown = true
+			return ns.UI.Whisper(Players(ns)[P.grim.key])
 		end,
 	}
 	for i, open in ipairs(popups) do

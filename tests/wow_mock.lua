@@ -20,7 +20,7 @@ MOCK.timers = {}
 MOCK.errors = {}
 MOCK.texturesUsed = {}
 MOCK.atlasesUsed = {}
-MOCK.whispers = {}
+MOCK.sentChat = {}
 MOCK.addonMessages = {}
 local api = MOCK.api
 
@@ -302,9 +302,10 @@ api.WOW_PROJECT_ID = FOREVER and 23 or 1
 if FOREVER then
 	api.RegionalUniqueNamesEnabled = function() return true end
 end
-api.ERR_VOTE_KICK_PLAYER_S = "%s has been kicked from the group."
 
--- People: MOCK.units[unit] = { name, realm (nil: yours; the last name on Forever), class, race, sex, faction, guid }.
+-- People: MOCK.units[unit] = { name, realm (nil: yours; the last name on Forever), class, race, sex, faction, guid,
+-- secret }. opts.secret is what the game keeps from addons (secret values): "unmodified" for an enemy player in a PvP
+-- match (UnitNameUnmodified is secret, UnitName still gives the name), "name" for both.
 MOCK.realm = FOREVER and "CAMWOWEU5Realm5PvE" or "Lightbringer"
 MOCK.units = {}
 local guidCount = 0
@@ -314,6 +315,7 @@ function MOCK.Person(name, realm, class, opts)
 	return {
 		name = name, realm = realm, class = class or "WARRIOR", race = opts.race or "Human", sex = opts.sex or 2,
 		faction = opts.faction or "Alliance", guid = opts.guid or ("Player-1-" .. string.format("%08X", guidCount)),
+		secret = opts.secret,
 	}
 end
 MOCK.units.player = MOCK.Person("Frost", FOREVER and "Forever" or nil, "MAGE")
@@ -323,6 +325,12 @@ local CLASS_NAMES = { MAGE = "Mage", WARRIOR = "Warrior", PRIEST = "Priest", ROG
 local function unit(u) return MOCK.units[u] end
 api.UnitName = function(u)
 	local p = unit(u)
+	if p and p.secret == "name" then return MOCK.Secret(), MOCK.Secret() end
+	if p then return p.name, p.realm end
+end
+api.UnitNameUnmodified = function(u)
+	local p = unit(u)
+	if p and p.secret then return MOCK.Secret(), MOCK.Secret() end
 	if p then return p.name, p.realm end
 end
 api.UnitExists = function(u) return unit(u) ~= nil end
@@ -418,14 +426,30 @@ api.C_FriendList = {
 api.C_PartyInfo = {
 	LeaveParty = function() MOCK.leftParty = true end,
 }
+-- A vote to kick someone from a dungeon finder group: MOCK.boot = { inProgress, target } (nil: no vote).
+api.GetLFGBootProposal = function()
+	local b = MOCK.boot
+	if not b then return false, false, false end
+	return b.inProgress == true, false, false, b.target, 3, 1, 30, "afk"
+end
+-- MOCK.chatLockdown: in an instance the game doesn't let addons send chat.
 api.C_ChatInfo = {
 	RegisterAddonMessagePrefix = function() return true end,
 	SendAddonMessage = function(...) table.insert(MOCK.addonMessages, { ... }) return 0 end,
 	SendAddonMessageLogged = function() return 0 end,
-	SendChatMessage = function() end,
+	SendChatMessage = function(text, chatType, languageID, target)
+		table.insert(MOCK.sentChat, { text = text, chatType = chatType or "SAY", languageID = languageID, target = target })
+	end,
+	InChatMessagingLockdown = function() return MOCK.chatLockdown == true end,
 }
+-- The game's chat box: opening it from an addon taints it until a /reload, and the game then blocks commands typed in
+-- it that need the Blizzard UI (/ginvite, /target).
+local function taintsChat(name)
+	return function() error(name .. " taints the game's chat box", 2) end
+end
 api.ChatFrameUtil = {
-	SendTell = function(name) table.insert(MOCK.whispers, name) end,
+	SendTell = taintsChat("ChatFrameUtil.SendTell"),
+	OpenChat = taintsChat("ChatFrameUtil.OpenChat"),
 }
 
 -- Tooltips (TooltipDataProcessor) and unit menus (Menu.ModifyMenu).
