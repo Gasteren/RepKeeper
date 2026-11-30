@@ -759,6 +759,25 @@ T("the pop-up when someone spams you: rate them on the spot, or it goes away", f
 	Ok(not q:IsShown(), "then it goes away")
 end)
 
+T("whispers and system messages the game keeps secret (a chat lockdown) are left alone", function()
+	local ns = Start()
+	local function count()
+		local n = 0
+		for _ in pairs(Players(ns)) do n = n + 1 end
+		return n
+	end
+	local before = count()
+	-- In a chat lockdown (a boss fight, say) the game gives addons who sent a chat message, and what it says, as secret
+	-- values.
+	local sender = MOCK.Secret()
+	for _ = 1, 6 do
+		MOCK.Fire("CHAT_MSG_WHISPER", MOCK.Secret(), sender)
+	end
+	MOCK.Fire("CHAT_MSG_SYSTEM", MOCK.Secret())
+	Ok(not Visible(RepKeeperQuickAdd), "no pop-up: there's no telling who it was")
+	Eq(count(), before, "nobody added")
+end)
+
 T("the warning when a blacklisted player is in your group", function()
 	local ns = Start()
 	MOCK.SetGroup({

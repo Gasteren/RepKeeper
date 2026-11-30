@@ -75,6 +75,23 @@ xpcall = function(fn, handler, ...)
 	return xpcall51(function() return fn(unpack(args, 1, n)) end, handler)
 end
 api.issecretvalue = function(v) return MOCK.secrets ~= nil and v ~= nil and MOCK.secrets[v] == true end
+-- A secret value, like who sent a chat message during a chat lockdown: addon code may keep it and pass it on, but looking
+-- into it is an error (its methods, its length, joining it to text, maths, < and >). The game errors on == too, which
+-- Lua 5.1 can't catch: a test still fails as soon as the code reads the value.
+function MOCK.Secret()
+	local value = newproxy(true)
+	local mt = getmetatable(value)
+	local function use()
+		error("attempt to use a secret value", 2)
+	end
+	for _, event in ipairs({ "__index", "__newindex", "__len", "__concat", "__lt", "__le", "__add", "__sub", "__mul",
+		"__div", "__mod", "__pow", "__unm", "__call" }) do
+		mt[event] = use
+	end
+	MOCK.secrets = MOCK.secrets or {}
+	MOCK.secrets[value] = true
+	return value
+end
 print = function(...)
 	local parts = {}
 	for i = 1, select("#", ...) do parts[#parts + 1] = tostring(select(i, ...)) end
