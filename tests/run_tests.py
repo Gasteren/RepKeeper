@@ -32,6 +32,11 @@ VERIFIED_FILES = {
     "interface\\buttons\\ui-panel-minimizebutton-highlight",
     "interface\\icons\\inv_misc_note_01",
 }
+# Game functions that exist in both clients although no Blizzard code names them (checked on warcraft.wiki.gg, whose
+# API pages list the games a function is in: GetGuildRosterInfo is in 12.2.0 and 1.60.1).
+VERIFIED_GLOBALS = {
+    "GetGuildRosterInfo",
+}
 
 
 def sources_root():
@@ -131,7 +136,7 @@ def check_api(flavor, path, used):
             problems += 1
             print(f"  API   {game}: widget method {kind}:{method} is not in the API documentation")
     for name in sorted(used["globals"]):
-        if name not in identifiers:
+        if name not in identifiers and name not in VERIFIED_GLOBALS:
             problems += 1
             print(f"  API   {game}: {name} doesn't appear anywhere in Blizzard's UI code")
     for entry in sorted(used["fields"]):

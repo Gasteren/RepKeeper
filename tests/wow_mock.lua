@@ -409,9 +409,48 @@ function MOCK.SetGroup(members, raid, category)
 	MOCK.Fire("GROUP_ROSTER_UPDATE")
 end
 
-api.IsInGuild = function() return false end
-api.GetNumGuildMembers = function() return 0 end
-api.GetGuildRosterInfo = function() end
+-- The guild: MOCK.guild = { members = { { person, rank } }, myRank } (nil: not in a guild). Like the game, the roster
+-- comes a moment after it is asked for (C_GuildInfo.GuildRoster), with GUILD_ROSTER_UPDATE, and stays as it was then:
+-- a guildmate who joins later is only in it after the next request.
+MOCK.guild = nil
+MOCK.rosterRequests = 0
+local rosterSent
+-- A player's name as the game gives it in the roster and as the sender of an addon message: Name-Realm (WoW Forever:
+-- First Last-Realm).
+function MOCK.FullName(p)
+	if FOREVER then
+		return p.name .. (p.realm and (" " .. p.realm) or "") .. "-" .. MOCK.realm
+	end
+	return p.name .. "-" .. (p.realm or MOCK.realm)
+end
+api.IsInGuild = function() return MOCK.guild ~= nil end
+api.GetNumGuildMembers = function()
+	local n = MOCK.guild and rosterSent and #rosterSent or 0
+	return n, n
+end
+api.GetGuildRosterInfo = function(i)
+	local m = MOCK.guild and rosterSent and rosterSent[i]
+	if m then
+		return m.name, "Rank " .. m.rank, m.rank, 80, CLASS_NAMES[m.class], "Dornogal", "", "", true, 0, m.class, 0, 0,
+			false, false, 8, m.guid
+	end
+end
+api.C_GuildInfo = {
+	GuildRoster = function()
+		MOCK.rosterRequests = MOCK.rosterRequests + 1
+		table.insert(MOCK.timers, { at = MOCK.now + 0.2, fn = function()
+			local g = MOCK.guild
+			if not g then return end
+			local me = MOCK.units.player
+			rosterSent = { { name = MOCK.FullName(me), rank = g.myRank or 2, class = me.class, guid = me.guid } }
+			for _, m in ipairs(g.members) do
+				local p = m[1]
+				rosterSent[#rosterSent + 1] = { name = MOCK.FullName(p), rank = m[2], class = p.class, guid = p.guid }
+			end
+			MOCK.Fire("GUILD_ROSTER_UPDATE", false)
+		end })
+	end,
+}
 api.BNGetNumFriends = function() return 0 end
 api.C_BattleNet = {
 	GetFriendAccountInfo = function() end,

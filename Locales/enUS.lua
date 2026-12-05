@@ -118,6 +118,10 @@ L["Version mismatch (got %d, expected %d)"] = true
 -- Guild sync
 L["Never"] = true
 L["Suggested by %s"] = true
+L["%s shared a player with you: it is on your list now."] = true
+L["%s shared %d players with you: they are on your list now."] = true
+L["%s shared a player with you: it waits for you on the Options tab, under Guild sync."] = true
+L["%s shared %d players with you: they wait for you on the Options tab, under Guild sync."] = true
 
 -- Backup
 L["Backup created: %s"] = true
@@ -358,6 +362,10 @@ L["Nothing waiting."] = true
 L["Accept"] = true
 L["Decline"] = true
 L["Click one to accept or decline it."] = true
+L["Accept all"] = true
+L["Adds every player waiting here to your list."] = true
+L["Decline all"] = true
+L["Throws away everything waiting here. A player only comes back when that guildmate changes them."] = true
 L["By you"] = true
 L["Before a restore"] = true
 L["Restored a backup: %d players."] = true
