@@ -459,6 +459,19 @@ addPage({
         })
         list:SetSize(stack.width, 120)
         stack:Place(list, 128, 0, 0, { label = L["Waiting for you"], tip = L["Click one to accept or decline it."], visible = syncOn })
+        local function anyWaiting()
+            return ns.GuildSync:CountPending() > 0
+        end
+        stack:Button(L["Accept all"], function()
+            ns.GuildSync:AcceptAll()
+            UI.Refresh()
+        end, L["Adds every player waiting here to your list."], { visible = syncOn, dep = anyWaiting })
+        stack:Button(L["Decline all"], function()
+            ns.GuildSync:DeclineAll()
+            UI.Refresh()
+        end, L["Throws away everything waiting here. A player only comes back when that guildmate changes them."], {
+            sameLine = true, visible = syncOn, dep = anyWaiting,
+        })
         page.suggestions = list
         function page:onRefresh()
             self.suggestions:SetData(pendingSuggestions())

@@ -763,6 +763,350 @@ T("export and import: a list goes out and comes back", function()
 	Ok(rec.tags.scammer)
 end)
 
+-- Guild sync ------------------------------------------------------------------------------------------------------------------
+-- The tests play the guildmates: what they send comes in as CHAT_MSG_ADDON, split the way AceComm splits long messages
+-- (\001 first part, \002 the middle ones, \003 the last; \004 in front of a short one that starts with \001-\009). What
+-- RepKeeper sends is read back from C_ChatInfo.SendAddonMessage.
+local function AceCommParts(text)
+	if #text <= 255 and not text:find("^[\001-\009]") then
+		return { text }
+	elseif #text < 255 then
+		return { "\004" .. text }
+	end
+	local parts, pos = {}, 1
+	while pos <= #text do
+		local chunk = text:sub(pos, pos + 253)
+		pos = pos + 254
+		parts[#parts + 1] = (#parts == 0 and "\001" or (pos > #text and "\003" or "\002")) .. chunk
+	end
+	return parts
+end
+
+local function GuildSay(ns, person, channel, msgType, payload)
+	for _, part in ipairs(AceCommParts(ns.GuildSync:Encode(msgType, payload))) do
+		MOCK.Fire("CHAT_MSG_ADDON", "RepKeeper", part, channel, MOCK.FullName(person))
+	end
+	MOCK.Advance(0.5)
+end
+
+-- The messages RepKeeper sent after the first `from`: { channel, target, t (H, R or D), p (what it says) }.
+local function Sent(ns, from)
+	local out, open = {}, {}
+	for i = (from or 0) + 1, #MOCK.addonMessages do
+		local prefix, text, channel, target = unpack(MOCK.addonMessages[i], 1, 4)
+		if prefix == "RepKeeper" then
+			local stream = channel .. ":" .. tostring(target)
+			local control, rest = text:match("^([\001-\009])(.*)$")
+			local whole
+			if control == "\001" then
+				open[stream] = rest
+			elseif control == "\002" then
+				open[stream] = (open[stream] or "") .. rest
+			elseif control == "\003" then
+				whole = (open[stream] or "") .. rest
+				open[stream] = nil
+			elseif control == "\004" then
+				whole = rest
+			else
+				whole = text
+			end
+			if whole then
+				local message = ns.GuildSync:Decode(whole) or {}
+				out[#out + 1] = { channel = channel, target = target, t = message.t, p = message.p }
+			end
+		end
+	end
+	return out
+end
+
+-- How the game names a guildmate to RepKeeper: no realm for players from yours (WoW Forever: first and last name).
+local function Who(p)
+	if FOREVER then
+		return p.name .. " " .. p.realm
+	end
+	return p.realm and (p.name .. "-" .. p.realm) or p.name
+end
+
+-- In a guild of `members` ({ person, rank }; you are rank 2), with guild sync on since you logged in.
+local function StartInGuild(members, settings)
+	MOCK.guild = { members = members, myRank = 2 }
+	local db = Fixture()
+	db.global.settings.guildSyncEnabled = true
+	for k, v in pairs(settings or {}) do
+		db.global.settings[k] = v
+	end
+	return Start(db)
+end
+
+local function Copy(t)
+	if type(t) ~= "table" then
+		return t
+	end
+	local out = {}
+	for k, v in pairs(t) do
+		out[k] = Copy(v)
+	end
+	return out
+end
+
+local DREG = { name = "Dreg", realm = FOREVER and "Hollowmere" or "Draenor" }
+DREG.key = DREG.name:lower() .. "-" .. DREG.realm:lower()
+
+T("guild sync: a guildmate's blacklist comes to you, and yours goes to them", function()
+	local kaelen = MOCK.Person("Kaelen", FOREVER and "Ashvale" or nil, "HUNTER")
+	local ns = StartInGuild({ { kaelen, 3 } }, { guildSyncMinRank = 9 })
+	local who = Who(kaelen)
+	local atLogin = Copy(ns.db.global.guildSync.me) -- your saved guild sync data, as on disk since you logged in
+	Ok(MOCK.rosterRequests > 0, "RepKeeper asks the game for the guild roster")
+	local hello = Sent(ns)[1]
+	Ok(hello and hello.channel == "GUILD" and hello.t == "H" and hello.p.hi, "a hello to the guild when you log in")
+
+	-- Kaelen logs in: RepKeeper says hello back (so he can ask for your list now) and asks for his.
+	local mark = #MOCK.addonMessages
+	GuildSay(ns, kaelen, "GUILD", "H", { id = "kaelen-1", latest = 4, hi = true })
+	local out = Sent(ns, mark)
+	Eq(#out, 2)
+	Eq(out[1].t, "H")
+	Eq(out[1].channel, "WHISPER")
+	Eq(out[1].target, who)
+	Eq(out[2].t, "R")
+	Eq(out[2].target, who)
+	Eq(out[2].p.since, 0, "all of his list: it was never read")
+
+	-- His answer, whispered: Dreg, blacklisted, with a tag of his own.
+	GuildSay(ns, kaelen, "WHISPER", "D", { id = "kaelen-1", upto = 4,
+		players = { { name = DREG.name, realm = DREG.realm, reputation = -1, tags = { "toxic", "griefs_bosses" } } },
+		tags = { griefs_bosses = { name = "Griefs bosses", tier = "negative" } } })
+	Eq(Players(ns)[DREG.key], nil, "Ask me first: not on your list yet")
+	Has(Chat(), who .. " shared a player with you: it waits for you on the Options tab, under Guild sync.")
+	Open(ns, "players")
+	Has(Text(ns.UI.Frame().state.text), "1 guild suggestion")
+	local o = Open(ns, "options")
+	Press("Guild sync", o.nav)
+	MOCK.Advance(0.1)
+	local page = o.pages.guild
+	Has(RowText(FindRow(page.suggestions, "Dreg")), who)
+	Press("Accept all", o.box)
+	MOCK.Advance(0.1)
+	local rec = Players(ns)[DREG.key]
+	Ok(rec, "on your list")
+	Eq(rec.reputation, -1)
+	Ok(rec.tags.toxic and rec.tags.griefs_bosses, "with his tags")
+	Eq(ns.db.global.customTags.griefs_bosses.name, "Griefs bosses", "his own tag is made on your side")
+	Eq(rec.timeline[#rec.timeline].text, "Suggested by " .. who)
+	Eq(#Rows(page.suggestions), 0, "nothing waits anymore")
+
+	-- Kaelen asks for your list: your blacklist goes to him, not the players you rated Positive, nor your notes.
+	mark = #MOCK.addonMessages
+	GuildSay(ns, kaelen, "WHISPER", "R", { since = 0 })
+	MOCK.Advance(3)
+	out = Sent(ns, mark)
+	local delta = out[#out]
+	Eq(delta.t, "D")
+	Eq(delta.channel, "WHISPER")
+	Eq(delta.target, who)
+	local names = {}
+	for _, p in ipairs(delta.p.players) do
+		names[#names + 1] = p.name
+		Eq(p.notes, nil, "notes aren't shared")
+	end
+	table.sort(names)
+	Eq(table.concat(names, ", "), "Brakk, Dreg, Grimtusk")
+	Ok(delta.p.upto and delta.p.id, "and where his next request starts")
+
+	-- The game sends your own guild messages back to you: RepKeeper doesn't answer itself.
+	mark = #MOCK.addonMessages
+	GuildSay(ns, MOCK.units.player, "GUILD", "H", { id = delta.p.id, latest = delta.p.upto, hi = true })
+	Eq(#Sent(ns, mark), 0)
+	MOCK.Advance(10) -- Dreg, taken in above, is news for the guild: that hello goes out
+
+	-- Grouping with a player you share again changes nothing Kaelen gets: no hello, and nothing sent again.
+	mark = #MOCK.addonMessages
+	ns.Database:RecordEncounter(1, 1, { P.grim.key })
+	MOCK.Advance(11)
+	Eq(#Sent(ns, mark), 0, "no hello")
+	GuildSay(ns, kaelen, "WHISPER", "R", { since = delta.p.upto })
+	MOCK.Advance(3)
+	out = Sent(ns, mark)
+	Eq(#out[#out].p.players, 0, "nothing sent again")
+	-- A real change goes out: Grimtusk gets another tag.
+	mark = #MOCK.addonMessages
+	ns.Database:ToggleTag(Players(ns)[P.grim.key], "afk")
+	MOCK.Advance(11)
+	out = Sent(ns, mark)
+	Ok(out[1] and out[1].channel == "GUILD" and out[1].t == "H" and out[1].p.latest > delta.p.upto, "a hello in seconds")
+	GuildSay(ns, kaelen, "WHISPER", "R", { since = delta.p.upto })
+	MOCK.Advance(3)
+	out = Sent(ns, mark)
+	local again = out[#out].p.players
+	Eq(#again, 1)
+	Eq(again[1].name, "Grimtusk", "only what changed")
+	local upto = out[#out].p.upto
+
+	-- Sharing the players you rated Positive too: just they go out, as news.
+	ns.S.guildSyncShareFavorites = true
+	mark = #MOCK.addonMessages
+	GuildSay(ns, kaelen, "WHISPER", "R", { since = upto })
+	MOCK.Advance(3)
+	out = Sent(ns, mark)
+	names = {}
+	for _, p in ipairs(out[#out].p.players) do
+		names[#names + 1] = p.name
+	end
+	table.sort(names)
+	Eq(table.concat(names, ", "), "Lunashade, Velia")
+	upto = out[#out].p.upto
+
+	-- After a crash the saved data goes back to when you logged in: what you change next still reaches Kaelen.
+	ns.db.global.guildSync.me = atLogin
+	MOCK.Advance(2)
+	mark = #MOCK.addonMessages
+	ns.Database:ToggleTag(Players(ns)[P.brakk.key], "afk")
+	MOCK.Advance(11)
+	out = Sent(ns, mark)
+	Ok(out[1] and out[1].t == "H" and out[1].p.latest > upto, "a hello Kaelen asks about")
+	GuildSay(ns, kaelen, "WHISPER", "R", { since = upto })
+	MOCK.Advance(3)
+	out = Sent(ns, mark)
+	names = {}
+	for _, p in ipairs(out[#out].p.players) do
+		names[#names + 1] = p.name
+	end
+	Has(table.concat(names, ", "), "Brakk")
+end)
+
+T("guild sync: what you take in and from whom; who may read what you share", function()
+	local kaelen = MOCK.Person("Kaelen", FOREVER and "Ashvale" or nil, "HUNTER")
+	local oriel = MOCK.Person("Oriel", FOREVER and "Brightwater" or "Draenor", "MAGE")
+	local ns = StartInGuild({ { kaelen, 1 }, { oriel, 6 } }, { guildSyncMinRank = 3 })
+	local list = { { name = DREG.name, realm = DREG.realm, reputation = -1, tags = { "toxic" } } }
+
+	-- Oriel is rank 6, below the ranks you trust: RepKeeper says hello back, but doesn't ask for his list or take it.
+	local mark = #MOCK.addonMessages
+	GuildSay(ns, oriel, "GUILD", "H", { id = "oriel-1", latest = 3, hi = true })
+	local out = Sent(ns, mark)
+	Eq(#out, 1)
+	Eq(out[1].t, "H")
+	Eq(out[1].target, Who(oriel))
+	GuildSay(ns, oriel, "WHISPER", "D", { id = "oriel-1", upto = 3, players = list })
+	Eq(ns.GuildSync:CountPending(), 0, "nothing taken from him")
+	-- Any guildmate may read what you share.
+	mark = #MOCK.addonMessages
+	GuildSay(ns, oriel, "WHISPER", "R", { since = 0 })
+	MOCK.Advance(3)
+	out = Sent(ns, mark)
+	Eq(out[#out].t, "D")
+	Eq(out[#out].target, Who(oriel))
+
+	-- Someone outside the guild gets nothing, also once RepKeeper has looked at the guild roster again.
+	local stranger = MOCK.Person("Sneak", FOREVER and "Shadowfen" or "Draenor", "ROGUE")
+	local requests = MOCK.rosterRequests
+	mark = #MOCK.addonMessages
+	GuildSay(ns, stranger, "WHISPER", "R", { since = 0 })
+	MOCK.Advance(12)
+	Ok(MOCK.rosterRequests > requests, "the roster is asked for again")
+	Eq(#Sent(ns, mark), 0)
+	-- A guildmate who just joined isn't in the roster RepKeeper had: it asks for it again, then answers.
+	local pip = MOCK.Person("Pip", FOREVER and "Tumblewick" or nil, "PRIEST")
+	table.insert(MOCK.guild.members, { pip, 8 })
+	mark = #MOCK.addonMessages
+	GuildSay(ns, pip, "WHISPER", "R", { since = 0 })
+	MOCK.Advance(3)
+	out = Sent(ns, mark)
+	Ok(out[1] and out[1].t == "D" and out[1].target == Who(pip), "answered once the roster has him")
+
+	-- Ignore it: Kaelen (trusted) isn't asked for his list, and what he sends anyway is thrown away.
+	ns.S.guildSyncTrustLevel = 0
+	mark = #MOCK.addonMessages
+	GuildSay(ns, kaelen, "GUILD", "H", { id = "kaelen-1", latest = 2 })
+	Eq(#Sent(ns, mark), 0)
+	GuildSay(ns, kaelen, "WHISPER", "D", { id = "kaelen-1", upto = 2, players = list })
+	Eq(ns.GuildSync:CountPending(), 0)
+	Eq(Players(ns)[DREG.key], nil)
+	-- Add it right away: his list goes straight onto yours.
+	ns.S.guildSyncTrustLevel = 2
+	mark = #MOCK.addonMessages
+	GuildSay(ns, kaelen, "GUILD", "H", { id = "kaelen-1", latest = 2 })
+	out = Sent(ns, mark)
+	Eq(out[1] and out[1].t, "R")
+	GuildSay(ns, kaelen, "WHISPER", "D", { id = "kaelen-1", upto = 2, players = list })
+	Eq(Players(ns)[DREG.key].reputation, -1)
+	Has(Chat(), Who(kaelen) .. " shared a player with you: it is on your list now.")
+	-- In an instance RepKeeper sends nothing: the game doesn't let addons talk to other players there.
+	MOCK.chatLockdown = true
+	mark = #MOCK.addonMessages
+	GuildSay(ns, oriel, "WHISPER", "R", { since = 0 })
+	MOCK.Advance(3)
+	Eq(#Sent(ns, mark), 0)
+end)
+
+T("guild sync: what waits is saved; what you declined or have doesn't come back; your new blacklist goes out at once", function()
+	local kaelen = MOCK.Person("Kaelen", FOREVER and "Ashvale" or nil, "HUNTER")
+	local alt = MOCK.Person("Kaelette", FOREVER and "Ashvale" or nil, "PRIEST")
+	local ns = StartInGuild({ { kaelen, 1 }, { alt, 4 } }, { guildSyncMinRank = 9 })
+	local who = Who(kaelen)
+	local mossa = { name = "Mossa", realm = DREG.realm }
+	local mark = #MOCK.addonMessages
+	GuildSay(ns, kaelen, "GUILD", "H", { id = "kaelen-1", latest = 5, hi = true })
+	local mine = Sent(ns, mark)[1].p.latest -- how far your own list has come
+	GuildSay(ns, kaelen, "WHISPER", "D", { id = "kaelen-1", upto = 5, players = {
+		-- You have Grimtusk blacklisted with that tag already: nothing to ask you.
+		{ name = "Grimtusk", realm = FOREVER and "Ironhand" or "Ragnaros", reputation = -1, tags = { "ninja_looter" } },
+		{ name = DREG.name, realm = DREG.realm, reputation = -1, tags = { "toxic" } },
+		{ name = mossa.name, realm = mossa.realm, reputation = -1, tags = {} },
+	} })
+	Has(Chat(), who .. " shared 2 players with you")
+	Eq(ns.GuildSync:CountPending(), 2)
+	local o = Open(ns, "options")
+	Press("Guild sync", o.nav)
+	MOCK.Advance(0.1)
+	local page = o.pages.guild
+	Click(FindRow(page.suggestions, "Mossa"))
+	MenuClick("Decline")
+	MOCK.Advance(0.1)
+	Eq(#Rows(page.suggestions), 1, "Mossa declined: Dreg waits")
+
+	-- His next hello: nothing changed since his list was read, so RepKeeper doesn't ask for it (Mossa can't come back),
+	-- nor when he plays his other character.
+	mark = #MOCK.addonMessages
+	GuildSay(ns, kaelen, "GUILD", "H", { id = "kaelen-1", latest = 5 })
+	GuildSay(ns, alt, "GUILD", "H", { id = "kaelen-1", latest = 5 })
+	Eq(#Sent(ns, mark), 0)
+	-- He changed someone: only what changed since then is asked for.
+	GuildSay(ns, kaelen, "GUILD", "H", { id = "kaelen-1", latest = 8 })
+	local out = Sent(ns, mark)
+	Eq(out[1] and out[1].t, "R")
+	Eq(out[1].p.since, 5)
+	GuildSay(ns, kaelen, "WHISPER", "D", { id = "kaelen-1", upto = 8, players = {} })
+
+	-- A player you blacklist in a dungeon (where addons can't talk to other players) goes out when you're out of it.
+	MOCK.chatLockdown = true
+	mark = #MOCK.addonMessages
+	ns.UI.SetRating(Players(ns)[P.luna.key], -1)
+	MOCK.Advance(40)
+	Eq(#Sent(ns, mark), 0)
+	MOCK.chatLockdown = false
+	MOCK.Advance(31)
+	out = Sent(ns, mark)
+	Ok(out[1] and out[1].channel == "GUILD" and out[1].t == "H" and out[1].p.latest > mine, "a hello once you're out")
+
+	-- A player you blacklist reaches the guild in seconds, not at the next hello in 10 minutes.
+	mark = #MOCK.addonMessages
+	ns.UI.SetRating(Players(ns)[P.velia.key], -1)
+	MOCK.Advance(11)
+	out = Sent(ns, mark)
+	Ok(out[1] and out[1].channel == "GUILD" and out[1].t == "H" and out[1].p.latest > mine, "a hello to the guild")
+
+	-- Saved for your next login: what waits, how far his list was read, and how far yours has come (so a reload
+	-- doesn't send your list again).
+	local db = Logout()
+	local sync = db.global.guildSync
+	Ok(sync.pending[DREG.key][who], "Dreg still waits")
+	Eq(sync.pending[mossa.name:lower() .. "-" .. mossa.realm:lower()], nil)
+	Eq(sync.seen["kaelen-1"].upto, 8)
+	Ok(sync.me.id and sync.me.stamps[P.velia.key] and sync.me.stamps[P.velia.key].at == sync.me.seq)
+end)
+
 -- Pop-ups -------------------------------------------------------------------------------------------------------------------
 T("the pop-up when someone spams you: rate them on the spot, or it goes away", function()
 	local ns = Start()
@@ -1420,7 +1764,12 @@ end)
 
 -- Looks ---------------------------------------------------------------------------------------------------------------------
 T("every page fits its window, every label fits its button, in every look", function()
-	local ns = Start()
+	-- The guild sync page at its fullest: sync on, and a player waiting from the last session.
+	local db = Fixture()
+	db.global.settings.guildSyncEnabled = true
+	db.global.guildSync = { seen = {}, pending = { [DREG.key] = { Kaelen = { key = DREG.key, name = DREG.name,
+		realm = DREG.realm, reputation = -1, tags = { "toxic" }, receivedAt = MOCK.ServerTime() } } } }
+	local ns = Start(db)
 	local f
 	for _, theme in ipairs(ns.W.THEME_ORDER) do
 		ns.W.SetTheme(theme)

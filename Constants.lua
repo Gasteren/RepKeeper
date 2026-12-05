@@ -10,7 +10,8 @@ local C = ns.Constants
 
 -- Addon-wide communication prefix (max 16 chars per AceComm spec)
 C.COMM_PREFIX = "RepKeeper"
-C.PROTOCOL_VERSION = 1
+-- Guild sync's messages. Version 1 (before 2.1.3) never got past the first message: guildmates on it are left out.
+C.PROTOCOL_VERSION = 2
 
 -- SavedVariables schema version. Bumping this triggers Database:Migrate().
 C.SCHEMA_VERSION = 4
@@ -237,6 +238,13 @@ C.DEFAULTS = {
         backups = {},  -- [timestamp] = serialized snapshot
         lastBackupTime = 0,
         spamTracking = {},  -- transient, but kept across sessions for stale-pruning
+        -- Guild sync (Modules\GuildSync.lua): what guildmates shared that waits for you, how far each one's list was read
+        -- ([account id] = { upto }), and your shared players' change numbers (me).
+        guildSync = {
+            pending = {},
+            seen = {},
+            me = { stamps = {} },
+        },
     },
 }
 
